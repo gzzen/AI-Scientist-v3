@@ -69,7 +69,7 @@ AGENT_CREDENTIAL_ENV: dict[str, tuple[str, ...]] = {
         "AWS_BEARER_TOKEN_BEDROCK",
         "AWS_ACCESS_KEY_ID",
     ),
-    "codex": ("CODEX_API_KEY", "OPENAI_API_KEY"),
+    "codex": ("CODEX_API_KEY", "OPENAI_API_KEY", "DEEPSEEK_API_KEY"),
     "gemini": ("GEMINI_API_KEY", "GOOGLE_API_KEY"),
     "cursor": ("CURSOR_API_KEY",),
     "opencode": (),
@@ -384,6 +384,20 @@ def check_selected_credentials(host: Host, cfg: PipelineConfig) -> CheckResult:
     available = {name for name in names if host.environ.get(name)}
     if env_file is not None and env_file.is_file():
         available |= _dotenv_names(env_file) & set(names)
+    if agent == "codex" and (cfg.agent.profile or "").strip().lower() == "deepseek":
+        if "DEEPSEEK_API_KEY" in available:
+            return CheckResult("credentials", OK, "codex: DEEPSEEK_API_KEY")
+        profile_file = (
+            Path(str(cfg.container.auth_root)).expanduser() / ".codex" / "deepseek.config.toml"
+        )
+        if profile_file.is_file():
+            return CheckResult("credentials", OK, f"codex: profile config at {profile_file}")
+        return CheckResult(
+            "credentials",
+            WARN,
+            "codex (profile=deepseek): DEEPSEEK_API_KEY not set and no ~/.codex/deepseek.config.toml",
+            hint="set DEEPSEEK_API_KEY (or configure ~/.codex/deepseek.config.toml)",
+        )
     if available:
         found = ", ".join(name for name in names if name in available)
         return CheckResult("credentials", OK, f"{agent}: {found}")
@@ -395,7 +409,7 @@ def check_selected_credentials(host: Host, cfg: PipelineConfig) -> CheckResult:
             "credentials",
             WARN,
             "codex: no API key and no ~/.codex login",
-            hint="run `codex login`, or set CODEX_API_KEY or OPENAI_API_KEY",
+            hint="run `codex login`, or set CODEX_API_KEY, OPENAI_API_KEY, or DEEPSEEK_API_KEY",
         )
     if not names:
         return CheckResult(

@@ -146,9 +146,15 @@ Do not commit `.env` or any real API key.
 For `agent.profile=<name>`, keep `~/.codex/<name>.config.toml` (and its model
 catalog, if any) under `container.auth_root` (defaults to `~`). The Docker
 runner copies those files into the run-scoped container home alongside Codex
-auth files. Containers only forward `OPENAI_API_KEY` and `CODEX_API_KEY` to
-Codex, so a profile whose `model_provider` sets a different `env_key` cannot
-authenticate inside the concept-figure, ablation, or post-hoc containers.
+auth files and rewrites `model_catalog_json` paths inside `~/.codex/` for the
+container home. For the official DeepSeek API, set `DEEPSEEK_API_KEY` in `.env`
+(or export it) and pass `agent.name=codex agent.profile=deepseek agent.model=<model>`;
+if `~/.codex/deepseek.config.toml` is not present on the host, the runner stages
+the built-in profile (`src/agents/codex/deepseek.config.toml`) targeting
+`https://api.deepseek.com`. Containers forward `OPENAI_API_KEY`, `CODEX_API_KEY`,
+and `DEEPSEEK_API_KEY` to Codex, so a profile whose `model_provider` sets a
+different `env_key` cannot authenticate inside the concept-figure, ablation, or
+post-hoc containers.
 
 Export `AGENT_CHATGPT_SUBSCRIPTION=1` for a Pi/OpenCode GPT-5.6-Sol subscription
 run; it removes paid credentials from the agent containers and uses the existing

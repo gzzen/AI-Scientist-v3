@@ -453,7 +453,7 @@ def test_doctor_selected_agent_cli_and_credentials(tmp_path) -> None:
     pi = doctor.check_selected_credentials(host, _run_config(**{"agent.name": "pi"}))
     assert pi.status == "warn" and "provider-dependent" in pi.detail
 
-    # codex accepts a subscription login directory
+    # codex accepts a subscription login directory or DEEPSEEK_API_KEY
     host = _healthy_host(tmp_path / "codex")
     host.environ = {}
     auth_root = tmp_path / "codex"
@@ -461,8 +461,31 @@ def test_doctor_selected_agent_cli_and_credentials(tmp_path) -> None:
         **{"agent.name": "codex", "container.env_file": "", "container.auth_root": str(auth_root)}
     )
     missing = doctor.check_selected_credentials(host, cfg)
-    assert missing.status == "warn" and "codex login" in missing.hint
+    assert missing.status == "warn" and "codex login" in missing.hint and "DEEPSEEK_API_KEY" in missing.hint
+    host.environ = {"DEEPSEEK_API_KEY": "ds-secret"}
+    ds_key = doctor.check_selected_credentials(host, cfg)
+    assert ds_key.status == "ok" and "DEEPSEEK_API_KEY" in ds_key.detail and "ds-secret" not in ds_key.detail
+
+    # codex with profile=deepseek requires DEEPSEEK_API_KEY or ~/.codex/deepseek.config.toml
+    ds_profile_cfg = _run_config(
+        **{
+            "agent.name": "codex",
+            "agent.profile": "deepseek",
+            "agent.model": "deepseek-chat",
+            "container.env_file": "",
+            "container.auth_root": str(auth_root),
+        }
+    )
+    assert doctor.check_selected_credentials(host, ds_profile_cfg).status == "ok"
+    host.environ = {"OPENAI_API_KEY": "openai-only"}
+    ds_missing = doctor.check_selected_credentials(host, ds_profile_cfg)
+    assert ds_missing.status == "warn" and "DEEPSEEK_API_KEY" in ds_missing.hint
     (auth_root / ".codex").mkdir()
+    assert doctor.check_selected_credentials(host, ds_profile_cfg).status == "warn"
+    (auth_root / ".codex" / "deepseek.config.toml").write_text('model_provider = "deepseek"\n', encoding="utf-8")
+    assert doctor.check_selected_credentials(host, ds_profile_cfg).status == "ok"
+
+    host.environ = {}
     assert doctor.check_selected_credentials(host, cfg).status == "ok"
     assert doctor.check_auth_root(cfg).status == "ok"
     gone = _run_config(**{"container.auth_root": str(auth_root / "absent")})

@@ -135,10 +135,12 @@ login, no GPUs, and exercises every phase through to a compiled paper.
    OPENAI_API_KEY=...            # recommended: concept figures in the paper and the `review` phase
    ```
 
-   Other agents: `codex` reads `OPENAI_API_KEY` or `CODEX_API_KEY`, `gemini`
-   reads `GEMINI_API_KEY`, `cursor` reads `CURSOR_API_KEY`, and Bedrock-backed
-   Claude reads the `AWS_*` variables. Concept figures use `OPENAI_API_KEY`,
-   fall back to `GEMINI_API_KEY`, and otherwise ship a plain export.
+   Other agents: `codex` reads `OPENAI_API_KEY`, `CODEX_API_KEY`, or
+   `DEEPSEEK_API_KEY` (with `agent.profile=deepseek` or a DeepSeek provider
+   config), `gemini` reads `GEMINI_API_KEY`, `cursor` reads `CURSOR_API_KEY`,
+   and Bedrock-backed Claude reads the `AWS_*` variables. Concept figures use
+   `OPENAI_API_KEY`, fall back to `GEMINI_API_KEY`, and otherwise ship a plain
+   export.
 
 3. **Export host variables only if you need them.** Everything else (host
    networking, the image, the `.env` mount) is already the `agsci run` default:

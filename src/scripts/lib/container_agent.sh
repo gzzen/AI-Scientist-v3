@@ -177,7 +177,7 @@ agent_provider_allowed_env_keys() {
       allowed_keys="HEADLESS_BILLING HEADLESS_CLAUDE_AUTH ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_BEARER_TOKEN_BEDROCK AWS_REGION AWS_DEFAULT_REGION AWS_REGION_NAME CLAUDE_CODE_OAUTH_TOKEN CLAUDE_CODE_USE_BEDROCK"
       ;;
     codex)
-      allowed_keys="HEADLESS_BILLING HEADLESS_CAPACITY_RETRIES CODEX_API_KEY OPENAI_API_KEY"
+      allowed_keys="HEADLESS_BILLING HEADLESS_CAPACITY_RETRIES CODEX_API_KEY OPENAI_API_KEY DEEPSEEK_API_KEY"
       ;;
     cursor)
       allowed_keys="CURSOR_API_KEY"
@@ -383,6 +383,16 @@ append_codex_backup_env() {
   agent_env_key_is_denied CODEX_API_KEY && return 0
   if [ -n "${CODEX_API_KEY:-}" ]; then
     backup_command+=(-e CODEX_API_KEY)
+  fi
+}
+
+append_codex_provider_env() {
+  local -n provider_command="$1"
+  local agent="$2"
+  [ "$agent" = "codex" ] || return 0
+  agent_env_key_is_denied DEEPSEEK_API_KEY && return 0
+  if [ -n "${DEEPSEEK_API_KEY:-}" ]; then
+    provider_command+=(-e DEEPSEEK_API_KEY)
   fi
 }
 
@@ -947,6 +957,39 @@ seed_managed_agent_files() {
       copy-file "$home_dir" ".pi/agent/models.json" "$pi_catalog" \
       --maximum-bytes 1048576 --mode 600 || return $?
   fi
+
+  if [ "$agent" = "codex" ]; then
+    local codex_stage_base=0
+    local codex_stage_profile=""
+    if [ -f "$auth_root/.codex/config.toml" ]; then
+      codex_stage_base=1
+    fi
+    if [ -n "${AGENT_PROFILE:-}" ] \
+      && [[ "${AGENT_PROFILE}" =~ ^[A-Za-z0-9_][A-Za-z0-9_-]{0,255}$ ]]; then
+      local builtin_codex_profile="$CONTAINER_AGENT_LIB_DIR/../../agents/codex/${AGENT_PROFILE}.config.toml"
+      if [ -f "$auth_root/.codex/${AGENT_PROFILE}.config.toml" ] \
+        || { [ -f "$builtin_codex_profile" ] && [ ! -L "$builtin_codex_profile" ]; }; then
+        codex_stage_profile="$AGENT_PROFILE"
+      fi
+    fi
+    if [ "$codex_stage_base" -eq 1 ] || [ -n "$codex_stage_profile" ]; then
+      "$PYTHON_BIN" "$CONTAINER_AGENT_LIB_DIR/../../investigation/safe_staging.py" \
+        ensure-directory "$home_dir" ".codex" --mode 700 || return $?
+      local -a codex_stage_cmd=(
+        "$PYTHON_BIN" "$CONTAINER_AGENT_LIB_DIR/stage_codex_profile.py"
+        --replace
+        --skip-base-config
+      )
+      if [ "$codex_stage_base" -eq 1 ]; then
+        codex_stage_cmd+=(--stage-base-catalog)
+      fi
+      codex_stage_cmd+=("$auth_root/.codex" "$home_dir/.codex")
+      if [ -n "$codex_stage_profile" ]; then
+        codex_stage_cmd+=("$codex_stage_profile")
+      fi
+      "${codex_stage_cmd[@]}" || return $?
+    fi
+  fi
 }
 
 build_agent_inner_command() {
@@ -1199,6 +1242,7 @@ ensure_agent_session_container() {
   append_passthrough_envs
   append_secret_passthrough_envs
   append_codex_backup_env docker_cmd "$agent"
+  append_codex_provider_env docker_cmd "$agent"
   docker_cmd+=(
     -e HOME=/home/agent-home
     -e USER=agent
@@ -1366,6 +1410,7 @@ run_agent_prompt() {
 
   build_agent_inner_command "$agent" "$prompt" "$agent_model" "$agent_profile" "$use_container"
 
+  _DISPATCH_AGENT_PROFILE="$agent_profile" \
   _dispatch_inner_command \
     "$agent" "$work_dir" "$use_container" "$container_image" \
     "$container_network" "$container_home_dir" "$container_env_file" \
@@ -1520,6 +1565,7 @@ _dispatch_inner_command() {
         done
       fi
       append_codex_backup_env exec_cmd "$agent"
+      append_codex_provider_env exec_cmd "$agent"
       if [ -n "$task_source_container" ]; then
         exec_cmd+=(-e "TASK_SOURCE_DIR=$task_source_container")
       fi
@@ -1581,6 +1627,7 @@ _dispatch_inner_command() {
     append_passthrough_envs
     append_secret_passthrough_envs
     append_codex_backup_env docker_cmd "$agent"
+    append_codex_provider_env docker_cmd "$agent"
     docker_cmd+=(
       -e HOME=/home/agent-home
       -e USER=agent
@@ -1695,18 +1742,47 @@ _dispatch_inner_command() {
     return "$docker_rc"
   fi
 
+  local native_codex_home=""
+  local native_rc=0
+  if [ "$agent" = "codex" ] \
+    && [ -n "${_DISPATCH_AGENT_PROFILE:-}" ] \
+    && [[ "${_DISPATCH_AGENT_PROFILE}" =~ ^[A-Za-z0-9_][A-Za-z0-9_-]{0,255}$ ]]; then
+    local host_codex_home="${CODEX_HOME:-${HOME:-}/.codex}"
+    local builtin_codex_profile="$CONTAINER_AGENT_LIB_DIR/../../agents/codex/${_DISPATCH_AGENT_PROFILE}.config.toml"
+    if [ ! -f "$host_codex_home/${_DISPATCH_AGENT_PROFILE}.config.toml" ] \
+      && [ -f "$builtin_codex_profile" ] && [ ! -L "$builtin_codex_profile" ]; then
+      native_codex_home="$(mktemp -d "${TMPDIR:-/tmp}/agentic-codex-home-XXXXXX")" || return $?
+      chmod 700 "$native_codex_home" || { rm -rf "$native_codex_home"; return 1; }
+      if ! "$PYTHON_BIN" "$CONTAINER_AGENT_LIB_DIR/stage_codex_profile.py" \
+        --replace --skip-base-config \
+        "$host_codex_home" "$native_codex_home" "$_DISPATCH_AGENT_PROFILE"; then
+        rm -rf "$native_codex_home"
+        return 1
+      fi
+      AGENT_INNER_CMD=(env "CODEX_HOME=$native_codex_home" "${AGENT_INNER_CMD[@]}")
+    fi
+  fi
+
+  set +e
   if [ "${AGENT_ENV_ALLOWLIST_KEYS+x}" = "x" ]; then
     (
       restrict_agent_environment "$AGENT_ENV_ALLOWLIST_KEYS"
       cd "$work_dir"
       "${AGENT_INNER_CMD[@]}"
     )
+    native_rc=$?
   else
     (
       cd "$work_dir"
       "${AGENT_INNER_CMD[@]}"
     )
+    native_rc=$?
   fi
+  set -e
+  if [ -n "$native_codex_home" ] && [ -d "$native_codex_home" ]; then
+    rm -rf "$native_codex_home"
+  fi
+  return "$native_rc"
 }
 
 # Run an arbitrary shell command in the same containerized (or native)

@@ -6,9 +6,11 @@ eligible subscription quota or model-access failure once using paid credentials.
 `HEADLESS_BILLING=subscription` disables paid fallback; `HEADLESS_BILLING=api` selects
 the paid route directly. Other harnesses retain their native provider routing.
 
-For Codex, provide `CODEX_API_KEY` or `OPENAI_API_KEY` in the repository `.env`.
-An exported `CODEX_API_KEY` is also forwarded to Codex containers by variable name,
-without placing its value in command arguments. For Claude, the paid route uses
+For Codex, provide `CODEX_API_KEY` or `OPENAI_API_KEY` in the repository `.env`
+(or `DEEPSEEK_API_KEY` when using the official DeepSeek API with
+`agent.profile=deepseek` or a DeepSeek `model_provider`). Exported `CODEX_API_KEY`
+and `DEEPSEEK_API_KEY` are also forwarded to Codex containers by variable name,
+without placing their values in command arguments. For Claude, the paid route uses
 Bedrock credentials and region from the existing provider environment allowlist.
 Claude's native Bedrock mapping retains the requested model; unavailable mappings
 fail rather than selecting another model. `HEADLESS_BILLING` may be exported or set in

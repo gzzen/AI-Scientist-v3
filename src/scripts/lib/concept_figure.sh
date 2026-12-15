@@ -642,6 +642,7 @@ select_concept_figure_backend() {
       add_concept_figure_runtime_key "HEADLESS_CAPACITY_RETRIES"
       add_concept_figure_secret_key "CODEX_API_KEY"
       add_concept_figure_secret_key "OPENAI_API_KEY"
+      add_concept_figure_secret_key "DEEPSEEK_API_KEY"
       ;;
     gemini) add_concept_figure_secret_key "GEMINI_API_KEY" ;;
     opencode)

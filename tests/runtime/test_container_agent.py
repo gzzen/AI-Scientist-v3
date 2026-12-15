@@ -736,6 +736,61 @@ def test_run_agent_prompt_session_reuse_codex_profile_exec_and_non_codex_profile
     assert "agent profile is only supported for codex" in output
 
 
+def test_native_codex_deepseek_profile_stages_builtin_codex_home_when_missing_on_host(
+    tmp_path: Path,
+) -> None:
+    work_dir = tmp_path / "work"
+    work_dir.mkdir()
+    capture = tmp_path / "capture.txt"
+    fake_headless = _write_exe(
+        tmp_path / "bin" / "headless",
+        'printf "CODEX_HOME=%s\\nDEEPSEEK_API_KEY=%s\\n" "${CODEX_HOME:-}" "${DEEPSEEK_API_KEY:-}" > "$CAPTURE"\n'
+        'if [ -n "${CODEX_HOME:-}" ] && [ -f "$CODEX_HOME/deepseek.config.toml" ]; then\n'
+        '  cat "$CODEX_HOME/deepseek.config.toml" >> "$CAPTURE"\n'
+        "fi\n",
+    )
+    empty_home = tmp_path / "empty-home"
+    empty_home.mkdir()
+    _ok(
+        f"run_agent_prompt codex 'hello' deepseek-chat deepseek {q(str(work_dir))} 0 '' 'bridge' ''\n",
+        env=os.environ
+        | {
+            "HOME": str(empty_home),
+            "CODEX_HOME": "",
+            "HEADLESS_BIN": str(fake_headless),
+            "DEEPSEEK_API_KEY": "ds-native-secret",
+            "CAPTURE": str(capture),
+            "AGENT_ENV_ALLOWLIST_KEYS": "HOME PATH TMPDIR CAPTURE DEEPSEEK_API_KEY",
+        },
+        strict=True,
+    )
+    recorded = capture.read_text(encoding="utf-8")
+    assert "DEEPSEEK_API_KEY=ds-native-secret\n" in recorded
+    assert 'base_url = "https://api.deepseek.com"' in recorded
+    codex_home_line = next(line for line in recorded.splitlines() if line.startswith("CODEX_HOME="))
+    staged_dir = Path(codex_home_line.split("=", 1)[1])
+    assert not staged_dir.exists(), "temporary native CODEX_HOME should be cleaned up"
+
+    # leaves host CODEX_HOME untouched when ~/.codex/deepseek.config.toml already exists
+    host_home = tmp_path / "host-home"
+    (host_home / ".codex").mkdir(parents=True)
+    (host_home / ".codex" / "deepseek.config.toml").write_text('model_provider = "deepseek"\n', encoding="utf-8")
+    capture.unlink()
+    _ok(
+        f"run_agent_prompt codex 'hello' deepseek-chat deepseek {q(str(work_dir))} 0 '' 'bridge' ''\n",
+        env=os.environ
+        | {
+            "HOME": str(host_home),
+            "CODEX_HOME": "",
+            "HEADLESS_BIN": str(fake_headless),
+            "DEEPSEEK_API_KEY": "ds-native-secret",
+            "CAPTURE": str(capture),
+        },
+        strict=True,
+    )
+    assert capture.read_text(encoding="utf-8").startswith("CODEX_HOME=\nDEEPSEEK_API_KEY=ds-native-secret\n")
+
+
 def test_run_command_prompt_runs_command_in_container_or_natively(dock: _DockerSandbox) -> None:
     # runs the command in the container
     dock.run(

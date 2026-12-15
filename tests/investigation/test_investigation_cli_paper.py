@@ -1504,7 +1504,7 @@ def test_concept_figure_backend_selection_runtime_environment_and_outer_env_file
     )
     assert result.stdout.splitlines() == [
         "openai=--enhance-model gpt-image-2 --audit-vlm gpt-5.5 --unit-test-vlm openai-single|OPENAI_API_KEY AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_BEARER_TOKEN_BEDROCK ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN CLAUDE_CODE_OAUTH_TOKEN",
-        "gemini=--enhance-model nanobanana-pro --audit-vlm gemini-3.1-pro --unit-test-vlm gemini-single|GEMINI_API_KEY CODEX_API_KEY OPENAI_API_KEY",
+        "gemini=--enhance-model nanobanana-pro --audit-vlm gemini-3.1-pro --unit-test-vlm gemini-single|GEMINI_API_KEY CODEX_API_KEY OPENAI_API_KEY DEEPSEEK_API_KEY",
         "none=--skip-enhance --panel-inspects 0|AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_BEARER_TOKEN_BEDROCK ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN CLAUDE_CODE_OAUTH_TOKEN",
         "cursor=CURSOR_API_KEY|CURSOR_CLI_BIN",
         "pi=AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_BEARER_TOKEN_BEDROCK|PI_CODING_AGENT_PROVIDER PI_CODING_AGENT_MODEL PI_CODING_AGENT_MODELS AWS_REGION AWS_DEFAULT_REGION",
@@ -1568,6 +1568,51 @@ def test_concept_figure_sandbox_stages_selected_codex_profile(tmp_path: Path) ->
     for name in ("auth.json", "config.toml", "custom.config.toml", "custom.json"):
         assert stat.S_IMODE((staged_codex_home / name).stat().st_mode) == 0o600
 
+    # stages a tilde catalog path and supports built-in deepseek fallback
+    tilde_auth = tmp_path / "tilde-auth"
+    tilde_codex = tilde_auth / ".codex"
+    tilde_codex.mkdir(parents=True)
+    (tilde_codex / "models.json").write_text('{"models":[{"slug":"deepseek-flash"}]}\n', encoding="utf-8")
+    (tilde_codex / "config.toml").write_text(
+        '[model_providers.deepseek]\nname = "DeepSeek"\nbase_url = "https://api.deepseek.com"\n'
+        'env_key = "DEEPSEEK_API_KEY"\nwire_api = "responses"\nsupports_standalone_web_search = true\n'
+        'http_headers = { Authorization = "secret" }\n',
+        encoding="utf-8",
+    )
+    (tilde_codex / "deepseek.config.toml").write_text(
+        'model_provider = "deepseek"\nmodel_catalog_json = "~/.codex/models.json"\n',
+        encoding="utf-8",
+    )
+    tilde_result = _bash_capture(
+        'source "$CONTAINER_HELPER"; source "$CONCEPT_HELPER"; docker() { :; }; '
+        'AGENT=codex; CONTAINER_AUTH_ROOT="$AUTH_ROOT"; CONTAINER_ENV_FILE=; CONCEPT_FIGURE_SEED_AGENT_AUTH=1; '
+        "CONCEPT_FIGURE_CONTAINER_HOME_DIR=; CONCEPT_FIGURE_SCOPED_ENV_FILE=; prepare_concept_figure_sandbox; "
+        'printf "%s\\n" "$CONCEPT_FIGURE_CONTAINER_HOME_DIR"',
+        _env(AGENT_PROFILE="deepseek", AUTH_ROOT=str(tilde_auth), TMPDIR=str(tmp_path)),
+    )
+    staged_tilde = Path(tilde_result.stdout.strip()) / ".codex"
+    assert (staged_tilde / "models.json").read_text(encoding="utf-8") == '{"models":[{"slug":"deepseek-flash"}]}\n'
+    assert (staged_tilde / "deepseek.config.toml").read_text(encoding="utf-8") == (
+        'model_provider = "deepseek"\nmodel_catalog_json = "/home/agent-home/.codex/models.json"\n'
+    )
+    staged_ds_cfg = (staged_tilde / "config.toml").read_text(encoding="utf-8")
+    assert "supports_standalone_web_search = true" in staged_ds_cfg
+    assert "Authorization" not in staged_ds_cfg
+
+    # falls back to built-in deepseek profile when host lacks ~/.codex/deepseek.config.toml
+    empty_auth = tmp_path / "empty-auth"
+    empty_auth.mkdir()
+    builtin_result = _bash_capture(
+        'source "$CONTAINER_HELPER"; source "$CONCEPT_HELPER"; docker() { :; }; '
+        'AGENT=codex; CONTAINER_AUTH_ROOT="$AUTH_ROOT"; CONTAINER_ENV_FILE=; CONCEPT_FIGURE_SEED_AGENT_AUTH=1; '
+        "CONCEPT_FIGURE_CONTAINER_HOME_DIR=; CONCEPT_FIGURE_SCOPED_ENV_FILE=; prepare_concept_figure_sandbox; "
+        'printf "%s\\n" "$CONCEPT_FIGURE_CONTAINER_HOME_DIR"',
+        _env(AGENT_PROFILE="deepseek", AUTH_ROOT=str(empty_auth), TMPDIR=str(tmp_path)),
+    )
+    staged_builtin = Path(builtin_result.stdout.strip()) / ".codex/deepseek.config.toml"
+    assert staged_builtin.read_bytes() == Path("src/agents/codex/deepseek.config.toml").read_bytes()
+    assert stat.S_IMODE(staged_builtin.stat().st_mode) == 0o600
+
 
 def test_codex_profile_stager_rejects_escaping_catalogs(tmp_path: Path) -> None:
     stager = Path("src/scripts/lib/stage_codex_profile.py").resolve()
@@ -1578,9 +1623,9 @@ def test_codex_profile_stager_rejects_escaping_catalogs(tmp_path: Path) -> None:
     symlink_catalog = codex_home / "linked.json"
     symlink_catalog.symlink_to(outside_catalog)
 
-    for configured_path in (outside_catalog, symlink_catalog):
+    for index, configured_path in enumerate((outside_catalog, symlink_catalog, "~/private.json")):
         (codex_home / "unsafe.config.toml").write_text(f'model_catalog_json = "{configured_path}"\n', encoding="utf-8")
-        destination = tmp_path / f"destination-{configured_path.name}"
+        destination = tmp_path / f"destination-{index}"
         destination.mkdir()
         result = subprocess.run(
             [sys.executable, str(stager), str(codex_home), str(destination), "unsafe"], capture_output=True, text=True

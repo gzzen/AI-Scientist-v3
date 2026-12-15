@@ -118,9 +118,15 @@ AWS_REGION=us-west-2
 For `agent.profile=<name>`, keep `~/.codex/<name>.config.toml` (and its model
 catalog, if any) under `container.auth_root` (defaults to `~`). The Docker
 runner copies those files into the run-scoped container home alongside Codex
-auth files. Containers only forward `OPENAI_API_KEY` and `CODEX_API_KEY` to
-Codex, so a profile whose `model_provider` sets a different `env_key` cannot
-authenticate inside the concept-figure, ablation, or post-hoc containers.
+auth files and rewrites `model_catalog_json` paths inside `~/.codex/` for the
+container home. For the official DeepSeek API, set `DEEPSEEK_API_KEY` in `.env`
+(or export it) and pass `agent.name=codex agent.profile=deepseek agent.model=<model>`;
+if `~/.codex/deepseek.config.toml` is not present on the host, the runner stages
+the built-in profile (`src/agents/codex/deepseek.config.toml`) targeting
+`https://api.deepseek.com`. Containers forward `OPENAI_API_KEY`, `CODEX_API_KEY`,
+and `DEEPSEEK_API_KEY` to Codex, so a profile whose `model_provider` sets a
+different `env_key` cannot authenticate inside the concept-figure, ablation, or
+post-hoc containers.
 
 Container options:
 
@@ -167,7 +173,7 @@ All options are passed as `key=value` overrides on the command line.
 |-----|------|---------|-------------|
 | `agent.name` | string | `claude` | Agent backend (`claude`, `codex`, `cursor`, `opencode`, `gemini`, `pi`) |
 | `agent.model` | string | `null` | Model override forwarded through Headless; `null` uses Headless's selected/configured default |
-| `agent.profile` | string | `null` | Codex profile forwarded through Headless; requires `agent.name=codex` and explicit `agent.model`; the provider must authenticate with `OPENAI_API_KEY` or `CODEX_API_KEY` |
+| `agent.profile` | string | `null` | Codex profile forwarded through Headless; requires `agent.name=codex` and explicit `agent.model`; includes a built-in `deepseek` profile for the official DeepSeek API (`DEEPSEEK_API_KEY`), and custom providers must authenticate with `OPENAI_API_KEY`, `CODEX_API_KEY`, or `DEEPSEEK_API_KEY` |
 | `agent.reasoning_effort` | string | `null` | Global effort for every invocation: `low`, `medium`, `high`, or `xhigh`; unsupported when Gemini is selected directly or through `agent.pool` |
 | `agent.pool` | list | `[]` | Optional harness pool sampled uniformly once per experiment cycle |
 | `agent.models` | map | `{}` | Per-agent model overrides, e.g. `agent.models.codex=gpt-5.2` |

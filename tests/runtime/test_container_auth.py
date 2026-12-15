@@ -24,6 +24,7 @@ HELPER = REPO_ROOT / "src/scripts/lib/container_agent.sh"
 CONCEPT_FIGURE_HELPER = REPO_ROOT / "src/scripts/lib/concept_figure.sh"
 VARIANT_AGENT = REPO_ROOT / "src/scripts/variant_agent.sh"
 CATALOG = REPO_ROOT / "src/agents/pi/models.json"
+CODEX_DEEPSEEK_PROFILE = REPO_ROOT / "src/agents/codex/deepseek.config.toml"
 DOCKERFILE = REPO_ROOT / "src/docker/agent-cli/Dockerfile"
 REFRESH_SENTINEL = "agentic-scientist-access-token-only"
 # (agent, auth path relative to the home directory, provider key)
@@ -134,6 +135,57 @@ def test_seed_auth_into_home_copies_only_the_agents_credentials_and_allowlists_s
         env=os.environ | {"AGENT_CHATGPT_SUBSCRIPTION": "1"},
     )
     assert "OPENAI_API_KEY" not in run.stdout.split()
+
+
+def test_seed_auth_into_home_stages_codex_deepseek_profile_and_tilde_catalogs(
+    tmp_path: Path,
+) -> None:
+    # falls back to the built-in deepseek profile when host lacks ~/.codex/deepseek.config.toml
+    empty_auth = tmp_path / "empty-auth"
+    empty_auth.mkdir()
+    builtin_home = _seed_into_prepared_home(
+        "codex", empty_auth, tmp_path / "builtin-ws", prefix="AGENT_PROFILE=deepseek "
+    )
+    staged_profile = builtin_home / ".codex/deepseek.config.toml"
+    assert staged_profile.read_bytes() == CODEX_DEEPSEEK_PROFILE.read_bytes()
+    assert staged_profile.stat().st_mode & 0o777 == 0o600
+    assert 'base_url = "https://api.deepseek.com"' in staged_profile.read_text(encoding="utf-8")
+    assert 'env_key = "DEEPSEEK_API_KEY"' in staged_profile.read_text(encoding="utf-8")
+
+    # prefers host deepseek.config.toml and stages + rewrites ~/.codex/models.json
+    host_auth = tmp_path / "host-auth"
+    (host_auth / ".codex").mkdir(parents=True)
+    (host_auth / ".codex/models.json").write_text('{"models":[{"slug":"deepseek-flash"}]}\n', encoding="utf-8")
+    (host_auth / ".codex/deepseek.config.toml").write_text(
+        'model = "deepseek-flash"\n'
+        'model_provider = "deepseek"\n'
+        'model_catalog_json = "~/.codex/models.json"\n',
+        encoding="utf-8",
+    )
+    host_home = _seed_into_prepared_home(
+        "codex", host_auth, tmp_path / "host-ws", prefix="AGENT_PROFILE=deepseek "
+    )
+    assert (host_home / ".codex/models.json").read_text(encoding="utf-8") == '{"models":[{"slug":"deepseek-flash"}]}\n'
+    assert (host_home / ".codex/models.json").stat().st_mode & 0o777 == 0o600
+    assert (host_home / ".codex/deepseek.config.toml").read_text(encoding="utf-8") == (
+        'model = "deepseek-flash"\n'
+        'model_provider = "deepseek"\n'
+        'model_catalog_json = "/home/agent-home/.codex/models.json"\n'
+    )
+
+    # stages model_catalog_json referenced from base config.toml without AGENT_PROFILE
+    base_auth = tmp_path / "base-auth"
+    (base_auth / ".codex").mkdir(parents=True)
+    (base_auth / ".codex/models.json").write_text('{"models":[{"slug":"deepseek-v4-pro"}]}\n', encoding="utf-8")
+    (base_auth / ".codex/config.toml").write_text(
+        'model_provider = "deepseek"\nmodel_catalog_json = "~/.codex/models.json"\n',
+        encoding="utf-8",
+    )
+    base_home = _seed_into_prepared_home("codex", base_auth, tmp_path / "base-ws")
+    assert (base_home / ".codex/models.json").read_text(encoding="utf-8") == '{"models":[{"slug":"deepseek-v4-pro"}]}\n'
+    assert (base_home / ".codex/config.toml").read_text(encoding="utf-8") == (
+        'model_provider = "deepseek"\nmodel_catalog_json = "/home/agent-home/.codex/models.json"\n'
+    )
 
 
 def test_seed_auth_into_home_preserves_refreshed_oauth_credentials_and_updates_when_host_newer(
@@ -457,6 +509,71 @@ def test_variant_agent_executes_managed_subscription_seeding(
     assert auth[provider]["type"] == "oauth"
     assert auth[provider]["refresh"] == REFRESH_SENTINEL
     assert (home / ".pi/agent/models.json").exists() is expects_catalog
+
+
+def test_variant_agent_stages_builtin_codex_deepseek_profile_and_forwards_deepseek_key(
+    tmp_path: Path,
+) -> None:
+    auth_root = tmp_path / "empty-auth"
+    auth_root.mkdir()
+    work_dir = tmp_path / "work"
+    work_dir.mkdir()
+    rubrics = tmp_path / "rubrics.json"
+    rubrics.write_text("[]\n", encoding="utf-8")
+    env_file = tmp_path / "agent.env"
+    env_file.write_text("DEEPSEEK_API_KEY=ds-secret\nUNRELATED=drop\n", encoding="utf-8")
+    captured_env = tmp_path / "captured.env"
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    docker = fake_bin / "docker"
+    docker.write_text(
+        "#!/usr/bin/env bash\n"
+        "while [ $# -gt 0 ]; do\n"
+        '  if [ "$1" = "--env-file" ]; then cp "$2" "$CAPTURED_ENV"; shift 2; continue; fi\n'
+        "  shift\n"
+        "done\n"
+        "exit 0\n",
+        encoding="utf-8",
+    )
+    docker.chmod(0o755)
+    headless = fake_bin / "headless"
+    headless.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    headless.chmod(0o755)
+    session_homes = tmp_path / "session-homes"
+    environment = os.environ | {
+        "PATH": f"{fake_bin}:{os.environ['PATH']}",
+        "WRAPPER_PYTHON": sys.executable,
+        "HEADLESS_BIN": str(headless),
+        "CAPTURED_ENV": str(captured_env),
+        "AGENT_CONTAINER_SESSION_NAME": "variant-codex-deepseek",
+        "AGENT_VARIANT_SESSION_HOME_ROOT": str(session_homes),
+    }
+
+    result = subprocess.run(
+        [
+            "bash", str(VARIANT_AGENT),
+            "--agent", "codex",
+            "--agent-model", "deepseek-chat",
+            "--agent-profile", "deepseek",
+            "--posthoc-env-policy",
+            "--work-dir", str(work_dir),
+            "--prompt", "smoke",
+            "--rubrics-file", str(rubrics),
+            "--containerize",
+            "--container-auth-root", str(auth_root),
+            "--container-env-file", str(env_file),
+        ],
+        cwd=REPO_ROOT,
+        env=environment,
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    [home] = list(session_homes.iterdir())
+    assert (home / ".codex/deepseek.config.toml").read_bytes() == CODEX_DEEPSEEK_PROFILE.read_bytes()
+    assert captured_env.read_text(encoding="utf-8") == "DEEPSEEK_API_KEY=ds-secret\n"
 
 
 # ---------------------------------------------------------------------------

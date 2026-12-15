@@ -60,13 +60,19 @@ def test_billing_policy_reaches_headless_and_subscription_bridge_overrides_api_p
 
 
 def test_provider_env_file_transports_billing_and_backup_key_only_without_subscription_bridge(tmp_path: Path) -> None:
-    # billing policy and the codex backup key are transported
-    filtered = _sanitize(tmp_path / "plain", "CODEX_API_KEY=test-only\nHEADLESS_BILLING=auto\nUNRELATED=private\n")
-    assert filtered == "CODEX_API_KEY=test-only\nHEADLESS_BILLING=auto\n"
+    # billing policy, codex backup key, and deepseek official api key are transported
+    filtered = _sanitize(
+        tmp_path / "plain",
+        "CODEX_API_KEY=test-only\nDEEPSEEK_API_KEY=ds-only\nHEADLESS_BILLING=auto\nUNRELATED=private\n",
+    )
+    assert filtered == "CODEX_API_KEY=test-only\nDEEPSEEK_API_KEY=ds-only\nHEADLESS_BILLING=auto\n"
 
-    # the subscription bridge never transports backup keys
-    filtered = _sanitize(tmp_path / "bridge", "CODEX_API_KEY=test-only\nOPENAI_API_KEY=test-only\nHEADLESS_BILLING=api\n",
-                         AGENT_CHATGPT_SUBSCRIPTION="1")
+    # the subscription bridge never transports backup or provider api keys
+    filtered = _sanitize(
+        tmp_path / "bridge",
+        "CODEX_API_KEY=test-only\nOPENAI_API_KEY=test-only\nDEEPSEEK_API_KEY=ds-only\nHEADLESS_BILLING=api\n",
+        AGENT_CHATGPT_SUBSCRIPTION="1",
+    )
     assert filtered == ""
 
 
@@ -83,6 +89,22 @@ def test_host_codex_backup_key_is_forwarded_by_name_only():
         )
         assert result.returncode == 0, result.stderr
         assert result.stdout.splitlines() == expected, (agent, subscription)
+
+
+def test_host_codex_deepseek_key_is_forwarded_by_name_only():
+    for agent, subscription, expected in [
+        ("codex", "0", ["-e", "DEEPSEEK_API_KEY"]),
+        ("claude", "0", []),
+        ("codex", "1", []),
+    ]:
+        result = _shell(
+            f"docker_cmd=(); append_codex_provider_env docker_cmd {agent}\n"
+            'if [ "${#docker_cmd[@]}" -gt 0 ]; then printf "%s\\n" "${docker_cmd[@]}"; fi',
+            DEEPSEEK_API_KEY="must-not-appear-in-arguments", AGENT_CHATGPT_SUBSCRIPTION=subscription,
+        )
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.splitlines() == expected, (agent, subscription)
+        assert "must-not-appear-in-arguments" not in result.stdout
 
 
 def test_headless_terminal_billing_exit_stops_all_drafting_retries() -> None:
@@ -118,9 +140,12 @@ def test_concept_runtime_preserves_subscription_policy_and_codex_api_key() -> No
                                 HEADLESS_BILLING="subscription")
         assert result.stdout == "subscription", agent
 
-    # codex preserves the invocation api key
+    # codex preserves the invocation api keys
     result = _concept_shell("codex", 'eval "$CONCEPT_FIGURE_ENV_COMMANDS"\n[ -n "${CODEX_API_KEY:-}" ] && printf present',
                             CODEX_API_KEY="test-secret")
+    assert result.stdout == "present"
+    result = _concept_shell("codex", 'eval "$CONCEPT_FIGURE_ENV_COMMANDS"\n[ -n "${DEEPSEEK_API_KEY:-}" ] && printf present',
+                            DEEPSEEK_API_KEY="ds-secret")
     assert result.stdout == "present"
 
 

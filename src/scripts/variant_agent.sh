@@ -439,7 +439,7 @@ PY
     fi
   done < <(seed_paths_for_agent "$AGENT")
   case "$AGENT" in
-    pi) seed_managed_agent_files "$AGENT" "$CONTAINER_AUTH_ROOT" "$CONTAINER_HOME_DIR" ;;
+    codex|pi) seed_managed_agent_files "$AGENT" "$CONTAINER_AUTH_ROOT" "$CONTAINER_HOME_DIR" ;;
     opencode)
       if chatgpt_subscription_enabled; then
         seed_managed_agent_files "$AGENT" "$CONTAINER_AUTH_ROOT" "$CONTAINER_HOME_DIR"
